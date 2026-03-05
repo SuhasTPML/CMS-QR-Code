@@ -128,6 +128,20 @@
           return url;
         }
 
+        function resolveManifestImageUrls(manifest) {
+          if (!manifest || typeof manifest !== "object") return [];
+          var baseUrl = safeHttpUrl(manifest.baseUrl || "").replace(/\/+$/, "");
+          var count = Number(manifest.count);
+          if (!baseUrl || !Number.isFinite(count) || count < 1) return [];
+          var safeCount = Math.min(MAX_IMAGE_COUNT, Math.round(count));
+          var urls = [];
+          for (var i = 1; i <= safeCount; i += 1) {
+            var filename = "s" + String(i).padStart(2, "0") + ".jpg";
+            urls.push(baseUrl + "/" + filename);
+          }
+          return urls;
+        }
+
         function renderError(message) {
           app.innerHTML =
             '<h1>Instagram Mobile Gallery</h1>' +
@@ -149,6 +163,9 @@
           var articleUrl = safeHttpUrl(payload && payload.articleUrl);
           var generatedAt = String((payload && payload.generatedAt) || new Date().toISOString());
           var imageUrls = Array.isArray(payload && payload.imageUrls) ? payload.imageUrls : [];
+          if (!imageUrls.length) {
+            imageUrls = resolveManifestImageUrls(payload && payload.manifest);
+          }
 
           imageUrls = imageUrls
             .map(safeHttpUrl)
@@ -156,7 +173,7 @@
             .slice(0, MAX_IMAGE_COUNT);
 
           if (!imageUrls.length) {
-            renderError("No valid image URLs found in payload.");
+            renderError("No valid image URLs found in payload or manifest.");
             return;
           }
 
@@ -208,4 +225,3 @@
     </script>
   </body>
 </html>
-
