@@ -177,15 +177,42 @@
             "</div>";
         }
 
-        function queueDownload(url, index) {
+        function sleep(ms) {
+          return new Promise(function (resolve) {
+            setTimeout(resolve, ms);
+          });
+        }
+
+        async function queueDownload(url, index) {
           var filename = "slide-" + String(index + 1).padStart(2, "0") + ".jpg";
-          var link = document.createElement("a");
-          link.href = url;
-          link.download = filename;
-          link.rel = "noopener noreferrer";
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
+          try {
+            var response = await fetch(url, { mode: "cors", credentials: "omit" });
+            if (!response.ok) {
+              throw new Error("Image fetch failed");
+            }
+            var blob = await response.blob();
+            var blobUrl = URL.createObjectURL(blob);
+            var link = document.createElement("a");
+            link.href = blobUrl;
+            link.download = filename;
+            link.rel = "noopener noreferrer";
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(function () {
+              URL.revokeObjectURL(blobUrl);
+            }, 1000);
+            return true;
+          } catch (_) {
+            var fallbackLink = document.createElement("a");
+            fallbackLink.href = url;
+            fallbackLink.target = "_blank";
+            fallbackLink.rel = "noopener noreferrer";
+            document.body.appendChild(fallbackLink);
+            fallbackLink.click();
+            document.body.removeChild(fallbackLink);
+            return false;
+          }
         }
 
         try {
@@ -264,26 +291,27 @@
           var downloadAllBtn = document.getElementById("downloadAllBtn");
           var downloadAllStatus = document.getElementById("downloadAllStatus");
           if (downloadAllBtn) {
-            downloadAllBtn.addEventListener("click", function () {
+            downloadAllBtn.addEventListener("click", async function () {
               downloadAllBtn.disabled = true;
               if (downloadAllStatus) {
                 downloadAllStatus.textContent = "Starting downloads...";
               }
-              imageUrls.forEach(function (url, index) {
-                setTimeout(function () {
-                  queueDownload(url, index);
-                  if (downloadAllStatus) {
-                    downloadAllStatus.textContent =
-                      "Downloading " + (index + 1) + "/" + imageUrls.length;
-                  }
-                }, index * DOWNLOAD_DELAY_MS);
-              });
-              setTimeout(function () {
-                downloadAllBtn.disabled = false;
+              var fallbackUsed = false;
+              for (var i = 0; i < imageUrls.length; i += 1) {
                 if (downloadAllStatus) {
-                  downloadAllStatus.textContent = "Done";
+                  downloadAllStatus.textContent =
+                    "Downloading " + (i + 1) + "/" + imageUrls.length;
                 }
-              }, imageUrls.length * DOWNLOAD_DELAY_MS + 500);
+                var ok = await queueDownload(imageUrls[i], i);
+                if (!ok) fallbackUsed = true;
+                await sleep(DOWNLOAD_DELAY_MS);
+              }
+              downloadAllBtn.disabled = false;
+              if (downloadAllStatus) {
+                downloadAllStatus.textContent = fallbackUsed
+                  ? "Done (some opened in new tab)"
+                  : "Done";
+              }
             });
           }
         } catch (error) {
