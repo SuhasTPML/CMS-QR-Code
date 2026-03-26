@@ -85,10 +85,10 @@
         background: #ffffff;
         overflow: hidden;
       }
-      .image-link {
+      .media-link {
         display: block;
       }
-      .slide img {
+      .slide-media {
         display: block;
         width: 100%;
         height: auto;
@@ -120,13 +120,17 @@
   <body>
     <main class="wrap" id="app">
       <h1>Instagram Mobile Gallery</h1>
-      <p class="hint">Open each slide and save it to your phone. Then upload from the Instagram mobile app.</p>
+      <p class="hint">Open each slide or clip and save it to your phone. Then upload from the Instagram mobile app.</p>
     </main>
     <script>
       (function initViewer() {
         var app = document.getElementById("app");
-        var MAX_IMAGE_COUNT = 20;
+        var MAX_MEDIA_COUNT = 20;
         var DOWNLOAD_DELAY_MS = 280;
+
+        function normalizeMediaType(value) {
+          return String(value || "").toLowerCase() === "video" ? "video" : "image";
+        }
 
         function escapeHtml(value) {
           return String(value || "")
@@ -155,23 +159,57 @@
           return url;
         }
 
-        function resolveManifestImageUrls(manifest) {
+        function normalizeDirectMediaItems(items) {
+          if (!Array.isArray(items)) return [];
+          return items
+            .map(function (item) {
+              var url = safeHttpUrl(item && item.url);
+              if (!url) return null;
+              return {
+                type: normalizeMediaType(item && item.type),
+                url: url,
+                file: String((item && item.file) || "").trim(),
+              };
+            })
+            .filter(Boolean)
+            .slice(0, MAX_MEDIA_COUNT);
+        }
+
+        function resolveManifestMediaItems(manifest) {
           if (!manifest || typeof manifest !== "object") return [];
           var baseUrl = safeHttpUrl(manifest.baseUrl || "").replace(/\/+$/, "");
+          if (!baseUrl) return [];
+
+          var manifestItems = Array.isArray(manifest.items) ? manifest.items : [];
+          if (manifestItems.length) {
+            return manifestItems
+              .map(function (item) {
+                var file = String((item && item.file) || "").trim().replace(/^\/+/, "");
+                if (!file) return null;
+                return {
+                  type: normalizeMediaType(item && item.type),
+                  url: baseUrl + "/" + file,
+                  file: file,
+                };
+              })
+              .filter(Boolean)
+              .slice(0, MAX_MEDIA_COUNT);
+          }
+
           var count = Number(manifest.count);
-          if (!baseUrl || !Number.isFinite(count) || count < 1) return [];
-          var safeCount = Math.min(MAX_IMAGE_COUNT, Math.round(count));
-          var urls = [];
+          if (!Number.isFinite(count) || count < 1) return [];
+          var safeCount = Math.min(MAX_MEDIA_COUNT, Math.round(count));
+          var items = [];
           for (var i = 1; i <= safeCount; i += 1) {
             var filename = "s" + String(i).padStart(2, "0") + ".jpg";
-            urls.push(baseUrl + "/" + filename);
+            items.push({ type: "image", url: baseUrl + "/" + filename, file: filename });
           }
-          return urls;
+          return items;
         }
 
         function renderError(message) {
           app.innerHTML =
-            '<h1>Instagram Mobile Gallery</h1>' +
+            "<h1>Instagram Mobile Gallery</h1>" +
             '<div class="error">' +
             escapeHtml(message) +
             "</div>";
@@ -183,12 +221,15 @@
           });
         }
 
-        async function queueDownload(url, index) {
-          var filename = "slide-" + String(index + 1).padStart(2, "0") + ".jpg";
+        async function queueDownload(item, index) {
+          var extension = item.type === "video" ? "mp4" : "jpg";
+          var filename =
+            String(item.file || "").trim() ||
+            "slide-" + String(index + 1).padStart(2, "0") + "." + extension;
           try {
-            var response = await fetch(url, { mode: "cors", credentials: "omit" });
+            var response = await fetch(item.url, { mode: "cors", credentials: "omit" });
             if (!response.ok) {
-              throw new Error("Image fetch failed");
+              throw new Error("Media fetch failed");
             }
             var blob = await response.blob();
             var blobUrl = URL.createObjectURL(blob);
@@ -205,7 +246,7 @@
             return true;
           } catch (_) {
             var fallbackLink = document.createElement("a");
-            fallbackLink.href = url;
+            fallbackLink.href = item.url;
             fallbackLink.target = "_blank";
             fallbackLink.rel = "noopener noreferrer";
             document.body.appendChild(fallbackLink);
@@ -227,38 +268,53 @@
           var title = String((payload && payload.title) || "Instagram Carousel");
           var articleUrl = safeHttpUrl(payload && payload.articleUrl);
           var generatedAt = String((payload && payload.generatedAt) || new Date().toISOString());
-          var imageUrls = Array.isArray(payload && payload.imageUrls) ? payload.imageUrls : [];
-          if (!imageUrls.length) {
-            imageUrls = resolveManifestImageUrls(payload && payload.manifest);
+          var mediaItems = normalizeDirectMediaItems(payload && payload.mediaItems);
+
+          if (!mediaItems.length && Array.isArray(payload && payload.imageUrls)) {
+            mediaItems = payload.imageUrls
+              .map(function (url) {
+                var safeUrl = safeHttpUrl(url);
+                if (!safeUrl) return null;
+                return { type: "image", url: safeUrl, file: "" };
+              })
+              .filter(Boolean)
+              .slice(0, MAX_MEDIA_COUNT);
           }
 
-          imageUrls = imageUrls
-            .map(safeHttpUrl)
-            .filter(Boolean)
-            .slice(0, MAX_IMAGE_COUNT);
+          if (!mediaItems.length) {
+            mediaItems = resolveManifestMediaItems(payload && payload.manifest);
+          }
 
-          if (!imageUrls.length) {
-            renderError("No valid image URLs found in payload or manifest.");
+          if (!mediaItems.length) {
+            renderError("No valid media URLs found in payload or manifest.");
             return;
           }
 
-          var slidesMarkup = imageUrls
-            .map(function (url, index) {
-              var safeUrl = escapeHtml(url);
+          var slidesMarkup = mediaItems
+            .map(function (item, index) {
+              var safeUrl = escapeHtml(item.url);
               var number = index + 1;
+              var mediaMarkup =
+                item.type === "video"
+                  ? '<video class="slide-media" src="' +
+                    safeUrl +
+                    '" controls playsinline preload="metadata"></video>'
+                  : '<img class="slide-media" src="' +
+                    safeUrl +
+                    '" alt="Slide ' +
+                    number +
+                    '" loading="lazy" />';
               return (
                 '<li class="slide">' +
-                '<a class="image-link" href="' +
+                '<a class="media-link" href="' +
                 safeUrl +
                 '" target="_blank" rel="noopener noreferrer">' +
-                '<img src="' +
-                safeUrl +
-                '" alt="Slide ' +
-                number +
-                '" loading="lazy" />' +
+                mediaMarkup +
                 "</a>" +
                 '<div class="slide-meta">Slide ' +
                 number +
+                " · " +
+                (item.type === "video" ? "Video" : "Image") +
                 "</div>" +
                 "</li>"
               );
@@ -279,7 +335,7 @@
             '<button id="downloadAllBtn" type="button" class="download-all-btn">Download all</button>' +
             '<p id="downloadAllStatus" class="toolbar-status"></p>' +
             "</div>" +
-            '<p class="hint">Open each slide and save it to your phone. Then upload from the Instagram mobile app.</p>' +
+            '<p class="hint">Open each slide or clip and save it to your phone. Then upload from the Instagram mobile app.</p>' +
             readMoreMarkup +
             '<ul class="slides">' +
             slidesMarkup +
@@ -297,12 +353,12 @@
                 downloadAllStatus.textContent = "Starting downloads...";
               }
               var fallbackUsed = false;
-              for (var i = 0; i < imageUrls.length; i += 1) {
+              for (var i = 0; i < mediaItems.length; i += 1) {
                 if (downloadAllStatus) {
                   downloadAllStatus.textContent =
-                    "Downloading " + (i + 1) + "/" + imageUrls.length;
+                    "Downloading " + (i + 1) + "/" + mediaItems.length;
                 }
-                var ok = await queueDownload(imageUrls[i], i);
+                var ok = await queueDownload(mediaItems[i], i);
                 if (!ok) fallbackUsed = true;
                 await sleep(DOWNLOAD_DELAY_MS);
               }
@@ -314,7 +370,7 @@
               }
             });
           }
-        } catch (error) {
+        } catch (_) {
           renderError("Invalid payload. Unable to render gallery.");
         }
       })();
